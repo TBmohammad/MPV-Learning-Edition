@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.tmp
+.DS_Store
+watch_later/
+ai.json
+ai_cache.json
+resume.json
+resume.lock
+appearance.json
+sentences.csv
+*.log

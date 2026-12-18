@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Subtitle Sync Studio — MPV Learning Edition</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --elev: #131720;
+      --elev2: #1c2230;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #f1f4f9;
+      --muted: #94a0b8;
+      --accent: #6366f1;
+      --accent-hover: #7578f7;
+      --accent-soft: rgba(99, 102, 241, 0.16);
+      --gold: #ffe7a3;
+      --gold-soft: rgba(255, 231, 163, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --green: #22c55e;
+      --danger: #f87171;
+      --font: "Inter", "Vazirmatn", "Cantarell", "Ubuntu", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: var(--font); font-size: 13.5px;
+    }
+    .app { display: flex; flex-direction: column; height: 100%; }
+
+    /* Top bar */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 10px 16px; flex-wrap: wrap;
+      background: var(--elev); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .live-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .top-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    button {
+      font-family: inherit; color: inherit; background: var(--elev2);
+      border: 1px solid var(--border); border-radius: 7px;
+      height: 29px; padding: 0 10px; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: background 0.12s, border-color 0.12s, transform 0.08s;
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    button:hover:not(:disabled) { border-color: var(--border-strong); background: #232a3b; }
+    button:active:not(:disabled) { transform: scale(0.97); }
+    button:disabled { opacity: 0.4; cursor: default; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #4f46e5);
+      border-color: transparent; color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, var(--accent-hover), var(--accent)); }
+    .btn-green { background: rgba(34, 197, 94, 0.16); color: var(--green); border-color: rgba(34, 197, 94, 0.35); }
+    .btn-green:hover:not(:disabled) { background: var(--green); color: #fff; }
+    .btn-danger { background: rgba(248, 113, 113, 0.12); color: var(--danger); border-color: rgba(248, 113, 113, 0.25); }
+    .btn-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.24); }
+    .btn-sm { height: 26px; padding: 0 7px; font-size: 11.5px; }
+
+    .search-input {
+      height: 29px; width: 170px; padding: 0 10px; border-radius: 7px;
+      background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); font-family: inherit; font-size: 12px; outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); }
+
+    /* Align helper bar */
+    .align-bar {
+      display: flex; align-items: center; justify-content: center;
+      gap: 10px; padding: 7px 16px; flex-wrap: wrap;
+      background: rgba(99, 102, 241, 0.08); border-bottom: 1px solid var(--border);
+      font-size: 12px; color: var(--muted);
+    }
+    .delta-pill {
+      padding: 2px 9px; border-radius: 999px; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px;
+      background: var(--elev2); color: var(--text); border: 1px solid var(--border);
+    }
+    .delta-pill.synced { background: rgba(34, 197, 94, 0.18); color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+
+    /* Columns */
+    .columns {
+      flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr;
+      gap: 1px; background: var(--border);
+    }
+    .col {
+      display: flex; flex-direction: column; min-height: 0; background: var(--bg);
+    }
+    .col-header {
+      padding: 10px 14px; background: var(--elev);
+      border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .col-title-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .col-title {
+      font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px;
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .dot-en { width: 9px; height: 9px; border-radius: 50%; background: var(--gold); flex-shrink: 0; }
+    .dot-fa { width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); flex-shrink: 0; }
+    .delay-badge {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+      background: var(--elev2); border: 1px solid var(--border-strong); flex-shrink: 0;
+    }
+    .delay-badge.en { color: var(--gold); }
+    .delay-badge.fa { color: var(--cyan); }
+
+    .step-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .custom-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+    .num-input {
+      width: 78px; height: 26px; padding: 0 7px; border-radius: 6px;
+      background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); font-family: ui-monospace, monospace; font-size: 12px; outline: none;
+    }
+    .num-input:focus { border-color: var(--accent); }
+    .unit-select {
+      height: 26px; padding: 0 5px; border-radius: 6px;
+      background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); font-size: 11.5px; font-weight: 600; outline: none;
+    }
+
+    /* Subtitle list */
+    .sub-list {
+      flex: 1; overflow-y: auto; padding: 8px 10px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .sub-row {
+      display: flex; gap: 10px; align-items: flex-start;
+      padding: 7px 10px; border-radius: 8px; cursor: pointer;
+      border: 1px solid transparent; background: rgba(255,255,255,0.015);
+      transition: background 0.1s, border-color 0.1s;
+    }
+    .sub-row:hover { background: var(--elev2); }
+    .sub-row.near-now { border-color: rgba(255,255,255,0.14); background: rgba(255,255,255,0.04); }
+    .sub-row.selected-en { background: var(--gold-soft); border-color: rgba(255, 231, 163, 0.55); }
+    .sub-row.selected-fa { background: var(--cyan-soft); border-color: rgba(56, 189, 248, 0.55); }
+    .sub-row.match-preview { border-style: dashed; border-color: var(--green); }
+    .sub-time {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px; color: var(--muted); flex-shrink: 0; padding-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .sub-text {
+      flex: 1; line-height: 1.48; word-break: break-word; font-size: 13px;
+    }
+    .col-fa .sub-text { text-align: right; direction: rtl; font-size: 13.5px; }
+    .empty-msg {
+      padding: 32px; text-align: center; color: var(--muted); font-size: 13px;
+    }
+
+    /* Compact controls bar for Paired Live View */
+    .paired-controls {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+      background: var(--border); border-bottom: 1px solid var(--border);
+    }
+    .paired-list {
+      flex: 1; overflow-y: auto; padding: 10px 16px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .pair-row {
+      display: grid; grid-template-columns: 1fr 122px 1fr; gap: 12px;
+      align-items: center; padding: 10px 14px; border-radius: 10px;
+      background: var(--elev); border: 1px solid var(--border);
+      cursor: pointer; transition: border-color 0.12s, background 0.12s;
+    }
+    .pair-row:hover { border-color: var(--border-strong); background: var(--elev2); }
+    .pair-row.near-now { border-color: rgba(99, 102, 241, 0.55); box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.25); }
+    .pair-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .pair-cell.fa { text-align: right; }
+    .pair-cell.fa .pair-txt { direction: rtl; font-size: 13.5px; }
+    .pair-txt { font-size: 13px; line-height: 1.5; word-break: break-word; }
+    .pair-txt.muted { color: var(--muted); font-style: italic; }
+    .pair-tm { font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted); }
+    .pair-mid { display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center; }
+    .pair-badge {
+      font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700;
+      padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+      border: 1px solid var(--border); background: var(--elev2); color: var(--muted);
+    }
+    .pair-badge.ok { background: rgba(34, 197, 94, 0.16); color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+    .pair-badge.close { background: rgba(251, 191, 36, 0.14); color: #fbbf24; border-color: rgba(251, 191, 36, 0.35); }
+    .pair-badge.far { background: rgba(248, 113, 113, 0.14); color: var(--danger); border-color: rgba(248, 113, 113, 0.32); }
+    .mode-tabs {
+      display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 2px; gap: 2px;
+    }
+    .mode-tab {
+      height: 24px; padding: 0 9px; border-radius: 6px; border: none;
+      background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
+    }
+    .mode-tab.active { background: var(--accent); color: #fff; }
+    .hidden { display: none !important; }
+
+    .footer-hint {
+      padding: 6px 16px; background: var(--elev); border-top: 1px solid var(--border);
+      font-size: 11.5px; color: var(--muted);
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+    ::-webkit-scrollbar { width: 8px; }
+    ::-webkit-scrollbar-thumb { background: rgba(148,160,184,0.28); border-radius: 99px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="live-dot" title="Live synced with mpv"></span>
+        <h1>Subtitle Sync Studio</h1>
+        <div class="mode-tabs">
+          <button id="tab-paired" class="mode-tab active">Live Paired</button>
+          <button id="tab-columns" class="mode-tab">2 Columns (Pick)</button>
+        </div>
+        <button id="btn-anchor" class="btn-sm" title="Switch which subtitle stays fixed as reference">Anchor: EN → FA</button>
+      </div>
+      <div class="top-controls">
+        <button id="btn-play" title="Play or pause video in mpv">▶ Play / Pause</button>
+        <button id="btn-jump-now" title="Scroll both columns to current video position">Jump to current</button>
+        <div class="sep"></div>
+        <span style="font-size:11.5px;color:var(--muted);font-weight:600">Both:</span>
+        <button class="btn-sm" data-both="-1">-1s</button>
+        <button class="btn-sm" data-both="-0.5">-0.5s</button>
+        <button class="btn-sm" data-both="0.5">+0.5s</button>
+        <button class="btn-sm" data-both="1">+1s</button>
+        <div class="sep"></div>
+        <input id="search" class="search-input" type="text" placeholder="Filter lines…" />
+        <button id="btn-done" class="btn-primary">Done</button>
+      </div>
+    </header>
+
+    <div id="align-bar" class="align-bar hidden">
+      <span id="align-hint">Click a matching <strong>English</strong> line (left) and <strong>Persian</strong> line (right) to auto-align them.</span>
+      <span id="delta-pill" class="delta-pill" style="display:none"></span>
+      <button id="btn-align-fa" class="btn-sm btn-green" style="display:none">Align Persian → English</button>
+      <button id="btn-align-en" class="btn-sm btn-green" style="display:none">Align English → Persian</button>
+    </div>
+
+    <div class="columns" id="columns-view">
+      <!-- Primary (English) -->
+      <section class="col col-en">
+        <div class="col-header">
+          <div class="col-title-row">
+            <div class="col-title"><span class="dot-en"></span><span id="en-name">Primary · English</span></div>
+            <span id="en-delay" class="delay-badge en">+0.000 s</span>
+          </div>
+          <div class="step-row">
+            <button class="btn-sm" data-en="-5">-5s</button>
+            <button class="btn-sm" data-en="-1">-1s</button>
+            <button class="btn-sm" data-en="-0.5">-0.5s</button>
+            <button class="btn-sm" data-en="-0.1">-100ms</button>
+            <button class="btn-sm" data-en="-0.05">-50ms</button>
+            <button class="btn-sm" data-en="0.05">+50ms</button>
+            <button class="btn-sm" data-en="0.1">+100ms</button>
+            <button class="btn-sm" data-en="0.5">+0.5s</button>
+            <button class="btn-sm" data-en="1">+1s</button>
+            <button class="btn-sm" data-en="5">+5s</button>
+          </div>
+          <div class="custom-row">
+            <input id="en-custom" class="num-input" type="number" step="any" placeholder="e.g. -250" />
+            <select id="en-unit" class="unit-select"><option value="s">sec</option><option value="ms" selected>ms</option></select>
+            <button id="en-shift" class="btn-sm">Shift</button>
+            <button id="en-set" class="btn-sm">Set exact</button>
+            <button id="en-reset" class="btn-sm btn-danger">Reset</button>
+          </div>
+        </div>
+        <div id="en-list" class="sub-list"></div>
+      </section>
+
+      <!-- Secondary (Persian) -->
+      <section class="col col-fa">
+        <div class="col-header">
+          <div class="col-title-row">
+            <div class="col-title"><span class="dot-fa"></span><span id="fa-name">Secondary · Persian</span></div>
+            <span id="fa-delay" class="delay-badge fa">+0.000 s</span>
+          </div>
+          <div class="step-row">
+            <button class="btn-sm" data-fa="-5">-5s</button>
+            <button class="btn-sm" data-fa="-1">-1s</button>
+            <button class="btn-sm" data-fa="-0.5">-0.5s</button>
+            <button class="btn-sm" data-fa="-0.1">-100ms</button>
+            <button class="btn-sm" data-fa="-0.05">-50ms</button>
+            <button class="btn-sm" data-fa="0.05">+50ms</button>
+            <button class="btn-sm" data-fa="0.1">+100ms</button>
+            <button class="btn-sm" data-fa="0.5">+0.5s</button>
+            <button class="btn-sm" data-fa="1">+1s</button>
+            <button class="btn-sm" data-fa="5">+5s</button>
+          </div>
+          <div class="custom-row">
+            <input id="fa-custom" class="num-input" type="number" step="any" placeholder="e.g. -250" />
+            <select id="fa-unit" class="unit-select"><option value="s">sec</option><option value="ms" selected>ms</option></select>
+            <button id="fa-shift" class="btn-sm">Shift</button>
+            <button id="fa-set" class="btn-sm">Set exact</button>
+            <button id="fa-reset" class="btn-sm btn-danger">Reset</button>
+          </div>
+        </div>
+        <div id="fa-list" class="sub-list"></div>
+      </section>
+    </div>
+
+    <div id="paired-view" class="paired-list"></div>
+
+    <footer class="footer-hint">
+      <span>Changes apply <strong>live</strong> to mpv immediately. Double-click any line to seek the video there.</span>
+      <span id="status-text">Connected</span>
+    </footer>
+  </div>
+
+  <script>
+    let state = {
+      primary: [], secondary: [],
+      primary_delay: 0, secondary_delay: 0,
+      time_pos: 0,
+    };
+    let selEn = -1;
+    let selFa = -1;
+    let filter = '';
+    let viewMode = 'paired'; // 'paired' | 'columns'
+    let anchorSide = 'en';   // 'en' | 'fa'
+
+    const $ = (id) => document.getElementById(id);
+
+    function fmtTime(sec) {
+      const neg = sec < 0;
+      const a = Math.abs(sec);
+      const h = Math.floor(a / 3600);
+      const m = Math.floor((a % 3600) / 60);
+      const s = Math.floor(a % 60);
+      const ms = Math.floor((a - Math.floor(a)) * 1000);
+      const base = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${String(ms).padStart(3,'0')}`;
+      return (neg ? '-' : '') + (h > 0 ? `${String(h).padStart(2,'0')}:` : '') + base;
+    }
+
+    function fmtDelay(d) {
+      return `${d >= 0 ? '+' : ''}${d.toFixed(3)} s`;
+    }
+
+    async function pushCmd(extra = {}) {
+      $('en-delay').textContent = fmtDelay(state.primary_delay);
+      $('fa-delay').textContent = fmtDelay(state.secondary_delay);
+      try {
+        await fetch('/api/cmd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            primary_delay: Number(state.primary_delay.toFixed(4)),
+            secondary_delay: Number(state.secondary_delay.toFixed(4)),
+            ...extra,
+          }),
+        });
+        $('status-text').textContent = 'Synced live with mpv';
+      } catch (_) {
+        $('status-text').textContent = 'Disconnected from mpv';
+      }
+    }
+
+    function updateTimesOnly() {
+      if (viewMode === 'paired') {
+        renderPaired(false);
+        return;
+      }
+      for (const el of $('en-list').querySelectorAll('.sub-row')) {
+        const i = Number(el.dataset.idx);
+        el.querySelector('.sub-time').textContent = fmtTime(state.primary[i].start + state.primary_delay);
+      }
+      for (const el of $('fa-list').querySelectorAll('.sub-row')) {
+        const i = Number(el.dataset.idx);
+        el.querySelector('.sub-time').textContent = fmtTime(state.secondary[i].start + state.secondary_delay);
+      }
+      updateAlignBar();
+    }
+
+    function findPaired(list, delay, refStart, refEnd) {
+      if (!list || !list.length) return null;
+      let bestOv = null, bestOvVal = 0;
+      let bestNear = null, bestNearDist = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i].start + delay;
+        const e = (list[i].end || (s + 1.5)) + delay;
+        const ov = Math.min(e, refEnd) - Math.max(s, refStart);
+        if (ov > bestOvVal) {
+          bestOvVal = ov;
+          bestOv = { idx: i, item: list[i], overlap: true, delta: s - refStart, s };
+        }
+        const dist = Math.abs(s - refStart);
+        if (dist < bestNearDist) {
+          bestNearDist = dist;
+          bestNear = { idx: i, item: list[i], overlap: false, delta: s - refStart, s };
+        }
+      }
+      return bestOv || bestNear;
+    }
+
+    function renderPaired(scrollToNow = false) {
+      const container = $('paired-view');
+      const prevScroll = container.scrollTop;
+      const refIsEn = anchorSide === 'en' && state.primary.length > 0;
+      const refList = refIsEn ? state.primary : state.secondary;
+      const refDelay = refIsEn ? state.primary_delay : state.secondary_delay;
+      const othList = refIsEn ? state.secondary : state.primary;
+      const othDelay = refIsEn ? state.secondary_delay : state.primary_delay;
+
+      if (!refList || !refList.length) {
+        container.innerHTML = '<div class="empty-msg">No text subtitle loaded.</div>';
+        return;
+      }
+      const q = filter.toLowerCase();
+      const nearIdx = findNearestIdx(refList, refDelay, state.time_pos);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < refList.length; i++) {
+        const item = refList[i];
+        const rs = item.start + refDelay;
+        const re = (item.end || (item.start + 1.8)) + refDelay;
+        const rTxt = (item.text || '').replace(/\r?\n/g, ' ').trim();
+        if (!rTxt) continue;
+        const m = findPaired(othList, othDelay, rs, re);
+        const oTxt = m ? (m.item.text || '').replace(/\r?\n/g, ' ').trim() : '';
+        if (q && !rTxt.toLowerCase().includes(q) && !oTxt.toLowerCase().includes(q)) continue;
+
+        const row = document.createElement('div');
+        row.className = 'pair-row' + (i === nearIdx ? ' near-now' : '');
+
+        const leftTxt = refIsEn ? rTxt : (oTxt || '(no English subtitle)');
+        const leftTm = refIsEn ? fmtTime(rs) : (m ? fmtTime(m.s) : '—');
+        const leftMuted = !refIsEn && (!m || !m.overlap);
+
+        const rightTxt = refIsEn ? (oTxt || '(بدون زیرنویس فارسی)') : rTxt;
+        const rightTm = refIsEn ? (m ? fmtTime(m.s) : '—') : fmtTime(rs);
+        const rightMuted = refIsEn && (!m || !m.overlap);
+
+        let badgeCls = 'far', badgeTxt = 'no match';
+        if (m) {
+          const d = m.delta;
+          const sign = d >= 0 ? '+' : '';
+          if (m.overlap && Math.abs(d) <= 0.25) {
+            badgeCls = 'ok'; badgeTxt = `✓ ${sign}${d.toFixed(2)}s`;
+          } else if (m.overlap) {
+            badgeCls = 'close'; badgeTxt = `≈ ${sign}${d.toFixed(2)}s ${d > 0 ? 'late' : 'early'}`;
+          } else {
+            badgeCls = 'far'; badgeTxt = `✗ ${sign}${d.toFixed(2)}s ${d > 0 ? 'late' : 'early'}`;
+          }
+        }
+
+        const cEn = document.createElement('div');
+        cEn.className = 'pair-cell en';
+        cEn.innerHTML = `<span class="pair-tm">${leftTm}</span><span class="pair-txt${leftMuted ? ' muted' : ''}"></span>`;
+        cEn.querySelector('.pair-txt').textContent = leftMuted && m ? `(nearest) ${leftTxt}` : leftTxt;
+
+        const cMid = document.createElement('div');
+        cMid.className = 'pair-mid';
+        cMid.innerHTML = `<span class="pair-badge ${badgeCls}">${badgeTxt}</span>`;
+
+        const cFa = document.createElement('div');
+        cFa.className = 'pair-cell fa';
+        cFa.innerHTML = `<span class="pair-tm">${rightTm}</span><span class="pair-txt${rightMuted ? ' muted' : ''}"></span>`;
+        cFa.querySelector('.pair-txt').textContent = rightMuted && m ? `(نزدیک‌ترین) ${rightTxt}` : rightTxt;
+
+        row.append(cEn, cMid, cFa);
+        row.addEventListener('dblclick', () => {
+          const t = Math.max(0, rs);
+          state.time_pos = t;
+          pushCmd({ seek: t });
+        });
+        frag.appendChild(row);
+      }
+      container.innerHTML = '';
+      if (!frag.childNodes.length) {
+        container.innerHTML = '<div class="empty-msg">No lines match your filter.</div>';
+        return;
+      }
+      container.appendChild(frag);
+      if (scrollToNow) {
+        const near = container.querySelector('.near-now');
+        if (near) near.scrollIntoView({ block: 'center' });
+      } else {
+        container.scrollTop = prevScroll;
+      }
+    }
+
+    function updateAlignBar() {
+      const pill = $('delta-pill');
+      const bFa = $('btn-align-fa');
+      const bEn = $('btn-align-en');
+      const hint = $('align-hint');
+      if (selEn >= 0 && selFa >= 0 && state.primary[selEn] && state.secondary[selFa]) {
+        const tEn = state.primary[selEn].start + state.primary_delay;
+        const tFa = state.secondary[selFa].start + state.secondary_delay;
+        const diff = tEn - tFa; // amount to add to secondary to match primary
+        pill.style.display = '';
+        pill.textContent = `Δ = ${diff >= 0 ? '+' : ''}${diff.toFixed(3)} s (${Math.round(diff * 1000)} ms)`;
+        pill.classList.toggle('synced', Math.abs(diff) <= 0.12);
+        bFa.style.display = '';
+        bEn.style.display = '';
+        hint.textContent = Math.abs(diff) <= 0.12 ? 'Lines are aligned!' : 'Ready to auto-align:';
+      } else {
+        pill.style.display = 'none';
+        bFa.style.display = 'none';
+        bEn.style.display = 'none';
+        hint.innerHTML = 'Click a matching <strong>English</strong> line (left) and <strong>Persian</strong> line (right) to auto-align them.';
+      }
+    }
+
+    function findNearestIdx(list, delay, targetTime) {
+      let best = -1, bestD = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const d = Math.abs((list[i].start + delay) - targetTime);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    }
+
+    function renderList(container, list, delay, side) {
+      container.innerHTML = '';
+      if (!list || !list.length) {
+        container.innerHTML = '<div class="empty-msg">No text subtitle loaded for this track.</div>';
+        return;
+      }
+      const q = filter.toLowerCase();
+      const nearIdx = findNearestIdx(list, delay, state.time_pos);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const txt = (item.text || '').replace(/\r?\n/g, ' ').trim();
+        if (!txt) continue;
+        if (q && !txt.toLowerCase().includes(q)) continue;
+        const row = document.createElement('div');
+        row.className = 'sub-row';
+        row.dataset.idx = String(i);
+        if (i === nearIdx) row.classList.add('near-now');
+        if (side === 'en' && i === selEn) row.classList.add('selected-en');
+        if (side === 'fa' && i === selFa) row.classList.add('selected-fa');
+
+        const tm = document.createElement('span');
+        tm.className = 'sub-time';
+        tm.textContent = fmtTime(item.start + delay);
+
+        const tx = document.createElement('span');
+        tx.className = 'sub-text';
+        tx.textContent = txt;
+
+        row.append(tm, tx);
+        row.addEventListener('click', () => {
+          if (side === 'en') {
+            selEn = i;
+            container.querySelectorAll('.selected-en').forEach(e => e.classList.remove('selected-en'));
+            row.classList.add('selected-en');
+          } else {
+            selFa = i;
+            container.querySelectorAll('.selected-fa').forEach(e => e.classList.remove('selected-fa'));
+            row.classList.add('selected-fa');
+          }
+          updateAlignBar();
+        });
+        row.addEventListener('dblclick', () => {
+          const t = Math.max(0, item.start + (side === 'en' ? state.primary_delay : state.secondary_delay));
+          state.time_pos = t;
+          pushCmd({ seek: t });
+        });
+        frag.appendChild(row);
+      }
+      if (!frag.childNodes.length) {
+        container.innerHTML = '<div class="empty-msg">No lines match your filter.</div>';
+        return;
+      }
+      container.appendChild(frag);
+    }
+
+    function scrollToCurrent() {
+      const enNear = $('en-list').querySelector('.near-now');
+      if (enNear) enNear.scrollIntoView({ block: 'center' });
+      const faNear = $('fa-list').querySelector('.near-now');
+      if (faNear) faNear.scrollIntoView({ block: 'center' });
+    }
+
+    function readCustom(side) {
+      const raw = parseFloat($(side + '-custom').value);
+      if (isNaN(raw)) return null;
+      return $(side + '-unit').value === 'ms' ? raw / 1000 : raw;
+    }
+
+    function shift(side, delta) {
+      if (side === 'en' || side === 'both') state.primary_delay += delta;
+      if (side === 'fa' || side === 'both') state.secondary_delay += delta;
+      updateTimesOnly();
+      pushCmd();
+    }
+
+    document.querySelectorAll('[data-en]').forEach(b => b.addEventListener('click', () => shift('en', parseFloat(b.dataset.en))));
+    document.querySelectorAll('[data-fa]').forEach(b => b.addEventListener('click', () => shift('fa', parseFloat(b.dataset.fa))));
+    document.querySelectorAll('[data-both]').forEach(b => b.addEventListener('click', () => shift('both', parseFloat(b.dataset.both))));
+
+    for (const side of ['en', 'fa']) {
+      $(side + '-shift').addEventListener('click', () => {
+        const v = readCustom(side);
+        if (v !== null) shift(side, v);
+      });
+      $(side + '-set').addEventListener('click', () => {
+        const v = readCustom(side);
+        if (v === null) return;
+        if (side === 'en') state.primary_delay = v; else state.secondary_delay = v;
+        updateTimesOnly();
+        pushCmd();
+      });
+      $(side + '-reset').addEventListener('click', () => {
+        if (side === 'en') state.primary_delay = 0; else state.secondary_delay = 0;
+        updateTimesOnly();
+        pushCmd();
+      });
+    }
+
+    $('btn-align-fa').addEventListener('click', () => {
+      if (selEn < 0 || selFa < 0) return;
+      const tEn = state.primary[selEn].start + state.primary_delay;
+      const tFaRaw = state.secondary[selFa].start;
+      state.secondary_delay = tEn - tFaRaw;
+      updateTimesOnly();
+      pushCmd();
+    });
+
+    $('btn-align-en').addEventListener('click', () => {
+      if (selEn < 0 || selFa < 0) return;
+      const tFa = state.secondary[selFa].start + state.secondary_delay;
+      const tEnRaw = state.primary[selEn].start;
+      state.primary_delay = tFa - tEnRaw;
+      updateTimesOnly();
+      pushCmd();
+    });
+
+    function setViewMode(mode) {
+      viewMode = mode;
+      const isPaired = mode === 'paired';
+      $('tab-paired').classList.toggle('active', isPaired);
+      $('tab-columns').classList.toggle('active', !isPaired);
+      $('btn-anchor').classList.toggle('hidden', !isPaired);
+      $('align-bar').classList.toggle('hidden', isPaired);
+      $('en-list').classList.toggle('hidden', isPaired);
+      $('fa-list').classList.toggle('hidden', isPaired);
+      $('columns-view').style.flex = isPaired ? '0 0 auto' : '1';
+      $('paired-view').classList.toggle('hidden', !isPaired);
+      if (isPaired) renderPaired(true);
+      else {
+        renderList($('en-list'), state.primary, state.primary_delay, 'en');
+        renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
+        scrollToCurrent();
+      }
+    }
+
+    $('tab-paired').addEventListener('click', () => setViewMode('paired'));
+    $('tab-columns').addEventListener('click', () => setViewMode('columns'));
+    $('btn-anchor').addEventListener('click', () => {
+      anchorSide = anchorSide === 'en' ? 'fa' : 'en';
+      $('btn-anchor').textContent = anchorSide === 'en' ? 'Anchor: EN → FA' : 'Anchor: FA → EN';
+      renderPaired(true);
+    });
+
+    $('btn-play').addEventListener('click', () => pushCmd({ toggle_pause: true }));
+    $('btn-jump-now').addEventListener('click', () => {
+      if (viewMode === 'paired') renderPaired(true);
+      else {
+        renderList($('en-list'), state.primary, state.primary_delay, 'en');
+        renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
+        scrollToCurrent();
+      }
+    });
+    $('search').addEventListener('input', (e) => {
+      filter = e.target.value.trim();
+      if (viewMode === 'paired') renderPaired(false);
+      else {
+        renderList($('en-list'), state.primary, state.primary_delay, 'en');
+        renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
+      }
+    });
+    $('btn-done').addEventListener('click', () => {
+      pushCmd({ close: true });
+      window.close();
+      $('status-text').textContent = 'Done — you can close this tab.';
+    });
+
+    window.addEventListener('pagehide', () => {
+      try {
+        navigator.sendBeacon('/api/cmd', new Blob([JSON.stringify({
+          primary_delay: state.primary_delay,
+          secondary_delay: state.secondary_delay,
+          close: true,
+        })], { type: 'application/json' }));
+      } catch (_) {}
+    });
+
+    async function boot() {
+      const res = await fetch('/api/data');
+      const data = await res.json();
+      state = { ...state, ...data };
+      if (data.primary_name) $('en-name').textContent = `Primary · ${data.primary_name}`;
+      if (data.secondary_name) $('fa-name').textContent = `Secondary · ${data.secondary_name}`;
+      $('en-delay').textContent = fmtDelay(state.primary_delay);
+      $('fa-delay').textContent = fmtDelay(state.secondary_delay);
+      renderList($('en-list'), state.primary, state.primary_delay, 'en');
+      renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
+      setViewMode('paired');
+      updateAlignBar();
+    }
+    boot();
+  </script>
+</body>
+</html>

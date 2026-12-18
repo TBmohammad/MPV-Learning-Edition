@@ -1,0 +1,6 @@
+# English :: Persian dictionary extracted from http://en.wiktionary.org/
+# License :: Creative Commons Attribution-ShareAlike 3.0 Unported License; GNU Free Documentation License
+# Version :: 20150102
+# Size :: 10283 English glosses; 13300 Persian translations
+# URL :: http://en.wiktionary.org/wiki/User:Matthias_Buchmeier
+a {n} (name of the letter A, a) :: آ /â/, اِی /ey/

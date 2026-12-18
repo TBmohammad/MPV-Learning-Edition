@@ -1,0 +1,6 @@
+uosc 5.13.0 — https://github.com/tomasklaen/uosc/releases/tag/5.13.0
+thumbfast 0f711de3138c9bd6718209d819ac54022c23ded2 — https://github.com/po5/thumbfast
+WordNet 3.0 data from Ubuntu wordnet-base 1:3.0-37 — https://wordnet.princeton.edu/
+Persian translations from English Wiktionary, extracted by Matthias Buchmeier, Open DSL Dictionary Project — https://github.com/open-dsl-dict/wiktionary-dict
+Anki package writer: genanki 0.13.1 — https://github.com/kerrickstaley/genanki
+Dependency versions and attribution are included with the Python library files.
