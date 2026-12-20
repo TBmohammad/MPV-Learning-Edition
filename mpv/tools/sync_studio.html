@@ -210,6 +210,85 @@
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
     }
     .sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+
+    /* Translate & Generate view */
+    .gen-view {
+      flex: 1; overflow-y: auto; padding: 20px 24px;
+      display: flex; flex-direction: column; gap: 16px;
+      max-width: 980px; width: 100%; margin: 0 auto;
+    }
+    .gen-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px;
+    }
+    .gen-card {
+      background: var(--elev); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .gen-card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .gen-card h2 { font-size: 14.5px; font-weight: 700; }
+    .gen-desc { font-size: 12.2px; color: var(--muted); line-height: 1.5; }
+    .gen-field {
+      display: flex; flex-direction: column; gap: 5px;
+      font-size: 12px; color: var(--muted); font-weight: 600;
+    }
+    .gen-select, .gen-file {
+      height: 33px; padding: 0 10px; border-radius: 8px;
+      background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); font-family: inherit; font-size: 12.5px; outline: none;
+    }
+    .gen-select:focus { border-color: var(--accent); }
+    .gen-file { padding-top: 6px; font-size: 12px; }
+    .gen-check {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 12.5px; color: var(--text); cursor: pointer;
+    }
+    .status-pill {
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      border: 1px solid var(--border); background: var(--elev2); color: var(--muted);
+      white-space: nowrap;
+    }
+    .status-pill.ok { background: rgba(34, 197, 94, 0.16); color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+    .status-pill.warn { background: rgba(251, 191, 36, 0.14); color: #fbbf24; border-color: rgba(251, 191, 36, 0.35); }
+    .gen-progress-card {
+      background: var(--elev); border: 1px solid var(--border-strong);
+      border-radius: 14px; padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .prog-track {
+      width: 100%; height: 9px; border-radius: 999px;
+      background: var(--bg); overflow: hidden; border: 1px solid var(--border);
+    }
+    .prog-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--cyan));
+      transition: width 0.25s ease;
+    }
+    .prog-meta {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12.5px;
+    }
+    .prog-preview {
+      padding: 9px 12px; border-radius: 8px;
+      background: var(--bg); border: 1px solid var(--border);
+      font-size: 12.8px; color: var(--gold); min-height: 36px;
+      line-height: 1.5; word-break: break-word;
+    }
+    .prog-error {
+      padding: 8px 12px; border-radius: 8px;
+      background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.35);
+      color: var(--danger); font-size: 12.2px;
+    }
+    .dl-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .dl-link {
+      text-decoration: none; font-size: 12px; font-weight: 600;
+      padding: 6px 11px; border-radius: 7px;
+      background: rgba(34, 197, 94, 0.16); color: var(--green);
+      border: 1px solid rgba(34, 197, 94, 0.38);
+    }
+    .dl-link:hover { background: var(--green); color: #fff; }
     ::-webkit-scrollbar { width: 8px; }
     ::-webkit-scrollbar-thumb { background: rgba(148,160,184,0.28); border-radius: 99px; }
   </style>
@@ -223,6 +302,7 @@
         <div class="mode-tabs">
           <button id="tab-paired" class="mode-tab active">Live Paired</button>
           <button id="tab-columns" class="mode-tab">2 Columns (Pick)</button>
+          <button id="tab-generate" class="mode-tab">Translate &amp; Generate</button>
         </div>
         <button id="btn-anchor" class="btn-sm" title="Switch which subtitle stays fixed as reference">Anchor: EN → FA</button>
       </div>
@@ -311,6 +391,103 @@
     </div>
 
     <div id="paired-view" class="paired-list"></div>
+
+    <div id="generate-view" class="gen-view hidden">
+      <div class="gen-grid">
+        <!-- Translate Card -->
+        <section class="gen-card">
+          <div class="gen-card-head">
+            <h2>Translate Subtitles (EN ↔ FA)</h2>
+            <span id="ai-pill" class="status-pill warn">AI optional</span>
+          </div>
+          <p class="gen-desc">
+            Translate a loaded subtitle track (including internal MKV subtitles) or upload an <code>.srt</code> file.
+            Saves next to the video and loads automatically into <strong>mpv</strong>.
+          </p>
+          <label class="gen-field">
+            <span>Source subtitle</span>
+            <select id="tr-source" class="gen-select">
+              <option value="primary">Primary subtitle (loaded)</option>
+              <option value="secondary">Secondary subtitle (loaded)</option>
+              <option value="upload">Upload .srt file…</option>
+            </select>
+          </label>
+          <label id="tr-file-wrap" class="gen-field hidden">
+            <span>Choose .srt file</span>
+            <input id="tr-file" class="gen-file" type="file" accept=".srt,.txt" />
+          </label>
+          <label class="gen-field">
+            <span>Direction</span>
+            <select id="tr-direction" class="gen-select">
+              <option value="en-fa">English → Persian (EN → FA)</option>
+              <option value="fa-en">Persian → English (FA → EN)</option>
+            </select>
+          </label>
+          <label class="gen-field">
+            <span>Translation engine</span>
+            <select id="tr-engine" class="gen-select">
+              <option value="google">Free Google Translate (Fast, no API key)</option>
+              <option value="ai">AI Context Translate (uses mpv AI settings)</option>
+            </select>
+          </label>
+          <button id="btn-start-translate" class="btn-primary" style="justify-content:center;height:35px;">
+            Translate &amp; Load in mpv
+          </button>
+        </section>
+
+        <!-- Whisper Audio -> English Card -->
+        <section class="gen-card">
+          <div class="gen-card-head">
+            <h2>Audio → English Subtitle (Offline)</h2>
+            <span id="whisper-pill" class="status-pill warn">Checking…</span>
+          </div>
+          <p class="gen-desc">
+            Transcribes the current video's audio <strong>100% offline</strong> with <code>faster-whisper</code> (CPU int8).
+            First run downloads the selected model once and caches it locally.
+          </p>
+          <div class="gen-field">
+            <span>Current video</span>
+            <div id="gen-video-name" style="color:var(--text);font-size:12.5px;word-break:break-all;">—</div>
+          </div>
+          <label class="gen-field">
+            <span>Whisper model</span>
+            <select id="wh-model" class="gen-select">
+              <option value="base.en">base.en — Faster (~140 MB, good accuracy)</option>
+              <option value="small.en">small.en — High accuracy (~460 MB, slower)</option>
+            </select>
+          </label>
+          <label class="gen-check">
+            <input id="wh-also-fa" type="checkbox" checked />
+            <span>Also translate to Persian (EN → FA) automatically</span>
+          </label>
+          <label class="gen-field">
+            <span>Persian translation engine (if checked)</span>
+            <select id="wh-tr-engine" class="gen-select">
+              <option value="google">Free Google Translate (Fast)</option>
+              <option value="ai">AI Context Translate</option>
+            </select>
+          </label>
+          <button id="btn-start-whisper" class="btn-green" style="justify-content:center;height:35px;">
+            Generate from Audio &amp; Load in mpv
+          </button>
+        </section>
+      </div>
+
+      <!-- Progress Card -->
+      <section id="gen-progress-card" class="gen-progress-card hidden">
+        <div class="prog-meta">
+          <strong id="prog-status">Idle</strong>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span id="prog-pct" class="delta-pill">0%</span>
+            <button id="btn-gen-cancel" class="btn-sm btn-danger">Cancel</button>
+          </div>
+        </div>
+        <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
+        <div id="prog-preview" class="prog-preview hidden" dir="auto"></div>
+        <div id="prog-error" class="prog-error hidden"></div>
+        <div id="prog-downloads" class="dl-row hidden"></div>
+      </section>
+    </div>
 
     <footer class="footer-hint">
       <span>Changes apply <strong>live</strong> to mpv immediately. Double-click any line to seek the video there.</span>
@@ -641,24 +818,32 @@
     function setViewMode(mode) {
       viewMode = mode;
       const isPaired = mode === 'paired';
+      const isCols = mode === 'columns';
+      const isGen = mode === 'generate';
       $('tab-paired').classList.toggle('active', isPaired);
-      $('tab-columns').classList.toggle('active', !isPaired);
+      $('tab-columns').classList.toggle('active', isCols);
+      $('tab-generate').classList.toggle('active', isGen);
       $('btn-anchor').classList.toggle('hidden', !isPaired);
-      $('align-bar').classList.toggle('hidden', isPaired);
-      $('en-list').classList.toggle('hidden', isPaired);
-      $('fa-list').classList.toggle('hidden', isPaired);
-      $('columns-view').style.flex = isPaired ? '0 0 auto' : '1';
+      $('align-bar').classList.toggle('hidden', !isCols);
+      $('columns-view').classList.toggle('hidden', isGen);
+      $('en-list').classList.toggle('hidden', !isCols);
+      $('fa-list').classList.toggle('hidden', !isCols);
+      $('columns-view').style.flex = isCols ? '1' : '0 0 auto';
       $('paired-view').classList.toggle('hidden', !isPaired);
+      $('generate-view').classList.toggle('hidden', !isGen);
       if (isPaired) renderPaired(true);
-      else {
+      else if (isCols) {
         renderList($('en-list'), state.primary, state.primary_delay, 'en');
         renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
         scrollToCurrent();
+      } else {
+        pollSubgenStatus();
       }
     }
 
     $('tab-paired').addEventListener('click', () => setViewMode('paired'));
     $('tab-columns').addEventListener('click', () => setViewMode('columns'));
+    $('tab-generate').addEventListener('click', () => setViewMode('generate'));
     $('btn-anchor').addEventListener('click', () => {
       anchorSide = anchorSide === 'en' ? 'fa' : 'en';
       $('btn-anchor').textContent = anchorSide === 'en' ? 'Anchor: EN → FA' : 'Anchor: FA → EN';
@@ -698,17 +883,139 @@
       } catch (_) {}
     });
 
+    let subgenPoll = null;
+    function updateGenBadges(data) {
+      const wOk = !!data.whisper_available;
+      const wp = $('whisper-pill');
+      wp.textContent = wOk ? '✓ faster-whisper ready' : 'Not installed';
+      wp.className = 'status-pill ' + (wOk ? 'ok' : 'warn');
+      $('btn-start-whisper').disabled = !wOk || !state.video_path;
+
+      const aiOk = !!data.ai_configured;
+      const ap = $('ai-pill');
+      ap.textContent = aiOk ? '✓ AI ready' : 'AI not set (use Google)';
+      ap.className = 'status-pill ' + (aiOk ? 'ok' : 'warn');
+    }
+
+    async function pollSubgenStatus() {
+      try {
+        const res = await fetch('/api/subgen/status');
+        const st = await res.json();
+        updateGenBadges(st);
+        const showCard = st.running || st.progress > 0 || !!st.error || (st.outputs && st.outputs.length > 0);
+        $('gen-progress-card').classList.toggle('hidden', !showCard);
+        $('prog-status').textContent = st.status || 'Idle';
+        const pct = Math.max(0, Math.min(100, Number(st.progress || 0)));
+        $('prog-pct').textContent = `${pct}%`;
+        $('prog-fill').style.width = `${pct}%`;
+        $('btn-gen-cancel').classList.toggle('hidden', !st.running);
+        $('btn-start-translate').disabled = !!st.running;
+        if (st.running) $('btn-start-whisper').disabled = true;
+
+        const prevEl = $('prog-preview');
+        prevEl.textContent = st.preview || '';
+        prevEl.classList.toggle('hidden', !st.preview);
+
+        const errEl = $('prog-error');
+        errEl.textContent = st.error || '';
+        errEl.classList.toggle('hidden', !st.error);
+
+        const dlEl = $('prog-downloads');
+        dlEl.replaceChildren();
+        if (st.outputs && st.outputs.length > 0) {
+          st.outputs.forEach((o, idx) => {
+            const a = document.createElement('a');
+            a.className = 'dl-link';
+            a.href = `/api/subgen/download?idx=${idx}`;
+            a.download = o.name;
+            a.textContent = `Download ${o.name}`;
+            dlEl.appendChild(a);
+          });
+          dlEl.classList.remove('hidden');
+        } else {
+          dlEl.classList.add('hidden');
+        }
+
+        if (st.running) {
+          if (!subgenPoll) subgenPoll = setInterval(pollSubgenStatus, 800);
+        } else {
+          if (subgenPoll) { clearInterval(subgenPoll); subgenPoll = null; }
+          if (st.outputs && st.outputs.length > 0) {
+            const dr = await fetch('/api/data');
+            const fresh = await dr.json();
+            state.primary = fresh.primary || state.primary;
+            state.secondary = fresh.secondary || state.secondary;
+            if (fresh.primary_name) $('en-name').textContent = `Primary · ${fresh.primary_name}`;
+            if (fresh.secondary_name) $('fa-name').textContent = `Secondary · ${fresh.secondary_name}`;
+          }
+        }
+      } catch (_) {}
+    }
+
+    $('tr-source').addEventListener('change', () => {
+      $('tr-file-wrap').classList.toggle('hidden', $('tr-source').value !== 'upload');
+    });
+
+    $('btn-start-translate').addEventListener('click', async () => {
+      const source = $('tr-source').value;
+      const direction = $('tr-direction').value;
+      const engine = $('tr-engine').value;
+      let srtText = '';
+      if (source === 'upload') {
+        const f = $('tr-file').files?.[0];
+        if (!f) { alert('Please choose an .srt file first.'); return; }
+        srtText = await f.text();
+      }
+      const res = await fetch('/api/subgen/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source, direction, engine, srtText }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('gen-progress-card').classList.remove('hidden');
+        $('prog-error').textContent = data.message || 'Could not start translation.';
+        $('prog-error').classList.remove('hidden');
+      }
+      pollSubgenStatus();
+    });
+
+    $('btn-start-whisper').addEventListener('click', async () => {
+      const model = $('wh-model').value;
+      const alsoTranslateFa = $('wh-also-fa').checked;
+      const translateEngine = $('wh-tr-engine').value;
+      const res = await fetch('/api/subgen/whisper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, alsoTranslateFa, translateEngine }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('gen-progress-card').classList.remove('hidden');
+        $('prog-error').textContent = data.message || 'Could not start Whisper.';
+        $('prog-error').classList.remove('hidden');
+      }
+      pollSubgenStatus();
+    });
+
+    $('btn-gen-cancel').addEventListener('click', async () => {
+      await fetch('/api/subgen/cancel', { method: 'POST', body: '{}' });
+      pollSubgenStatus();
+    });
+
     async function boot() {
       const res = await fetch('/api/data');
       const data = await res.json();
       state = { ...state, ...data };
       if (data.primary_name) $('en-name').textContent = `Primary · ${data.primary_name}`;
       if (data.secondary_name) $('fa-name').textContent = `Secondary · ${data.secondary_name}`;
+      $('gen-video-name').textContent = data.video_name || data.video_path || 'No video file';
       $('en-delay').textContent = fmtDelay(state.primary_delay);
       $('fa-delay').textContent = fmtDelay(state.secondary_delay);
       renderList($('en-list'), state.primary, state.primary_delay, 'en');
       renderList($('fa-list'), state.secondary, state.secondary_delay, 'fa');
-      setViewMode('paired');
+      updateGenBadges(data);
+      setViewMode(data.initial_tab === 'generate' ? 'generate' : 'paired');
       updateAlignBar();
     }
     boot();

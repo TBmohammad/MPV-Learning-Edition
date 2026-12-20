@@ -746,6 +746,7 @@ local function subtitle_menu()
     local a, b = selected('sid'), selected('secondary-sid')
     local entries = {
         item('Subtitle Sync Studio…', 'sync-studio', nil, '2-column window · Ctrl+Shift+S'),
+        item('Translate & Generate subtitles…', 'sub-generate', nil, 'EN↔FA / Audio · Ctrl+Shift+G'),
         item('Quick sync panel (inside mpv)…', 'sync-studio-inline'),
         item('Add subtitle files…', 'add-subtitles', nil, 'Ctrl+Shift+O'),
         item('Choose primary / English', 'choose-primary', nil, a and track_label(a)),
@@ -1440,7 +1441,10 @@ local function shortcuts_menu()
         {'Z / X', 'English subtitle delay -1.0 s / +1.0 s'},
         {'Alt+z / Alt+x', 'Persian subtitle delay -0.5 s / +0.5 s'},
         {'Ctrl+Alt+z', 'Reset English subtitle delay'},
-        {'Ctrl+Shift+S', 'Open subtitle sync & timing menu'},
+        {'Ctrl+Shift+S', 'Open Subtitle Sync Studio'},
+        {'Ctrl+Shift+G', 'Translate & generate subtitles (EN↔FA / Audio)'},
+        {'Shift+A / Ins / Num0 / Ctrl+Shift+A', 'Cycle / choose display aspect ratio'},
+        {'Shift+P', 'Toggle Fill / Crop (remove black bars)'},
         {'Alt+1 / Alt+2 / Alt+3', 'Cinema / Study / Listening mode'},
         {'↑ / ↓', 'Volume up / down'},
         {'← / →', 'Seek backward / forward 5 seconds'},
@@ -1491,63 +1495,153 @@ local function slice_near(lines, delay, anchor, count)
     return out
 end
 
-local function launch_browser_sync_studio()
+local aspect_presets = {
+    {name = 'Auto (Original)', ratio = '-1', keep = 'yes', panscan = 0},
+    {name = '16:9 (Widescreen)', ratio = '16:9', keep = 'yes', panscan = 0},
+    {name = '21:9 (Ultrawide / Cinema)', ratio = '21:9', keep = 'yes', panscan = 0},
+    {name = '16:10', ratio = '16:10', keep = 'yes', panscan = 0},
+    {name = '4:3 (Classic)', ratio = '4:3', keep = 'yes', panscan = 0},
+    {name = '1:1 (Square)', ratio = '1:1', keep = 'yes', panscan = 0},
+    {name = '9:16 (Vertical)', ratio = '9:16', keep = 'yes', panscan = 0},
+    {name = 'Fill / Crop (No black bars)', ratio = '-1', keep = 'yes', panscan = 1.0},
+    {name = 'Stretch to window', ratio = '-1', keep = 'no', panscan = 0},
+}
+local aspect_index = 1
+
+local function apply_aspect_preset(idx)
+    local p = aspect_presets[idx]
+    if not p then return end
+    aspect_index = idx
+    set('keepaspect', p.keep)
+    set('video-aspect-override', p.ratio)
+    set('panscan', p.panscan)
+    notice('Aspect: ' .. p.name)
+end
+
+local function cycle_aspect()
+    local next_idx = (aspect_index % #aspect_presets) + 1
+    apply_aspect_preset(next_idx)
+end
+
+local function toggle_panscan()
+    local cur = get('panscan', 0) or 0
+    if cur >= 0.5 then
+        set('panscan', 0)
+        set('keepaspect', 'yes')
+        aspect_index = 1
+        notice('Aspect: Normal fit')
+    else
+        set('panscan', 1.0)
+        set('keepaspect', 'yes')
+        set('video-aspect-override', '-1')
+        aspect_index = 8
+        notice('Aspect: Fill / Crop (no black bars)')
+    end
+end
+
+local function aspect_menu()
+    local entries = {}
+    for i, p in ipairs(aspect_presets) do
+        local e = item(p.name, 'set-aspect', tostring(i), i == aspect_index and '✓' or nil)
+        e.active = (i == aspect_index)
+        entries[#entries + 1] = e
+    end
+    menu('aspect', 'Display aspect ratio', entries)
+end
+
+local function find_sub_id_by_path(target_path)
+    for _, tr in ipairs(tracks()) do
+        if tr.type == 'sub' and tr['external-filename'] == target_path then
+            return tr.id
+        end
+    end
+    return nil
+end
+
+local function launch_browser_sync_studio(initial_tab)
     if not get('path') then notice('Open a video first'); return end
     local a, b = selected('sid'), selected('secondary-sid')
-    if not a and not b then notice('No subtitle track loaded'); return end
     if sync_studio_timer then sync_studio_timer:kill(); sync_studio_timer = nil end
     if sync_studio_proc then mp.abort_async_command(sync_studio_proc); sync_studio_proc = nil end
     if sync_studio_file then os.remove(sync_studio_file); sync_studio_file = nil end
 
-    notice('Opening wide Sync Studio in browser…')
+    local tab = initial_tab or ((not a and not b) and 'generate' or 'sync')
+    notice(tab == 'generate' and 'Opening Translate & Generate Studio…' or 'Opening wide Sync Studio in browser…')
     local gen = clip_generation
     local path = get('path')
+
+    local function start_server(primary_lines, secondary_lines)
+        if gen ~= clip_generation then return end
+        local token = tostring(math.floor(mp.get_time() * 1000)) .. '-' .. tostring(math.random(10000, 99999))
+        sync_studio_file = '/tmp/mpv-sync-' .. token .. '.json'
+        sync_studio_seq = 0
+        local payload = {
+            primary = primary_lines or {},
+            secondary = secondary_lines or {},
+            primary_name = a and track_label(a) or 'Primary (none)',
+            secondary_name = b and track_label(b) or 'Secondary (none)',
+            primary_delay = get('sub-delay', 0),
+            secondary_delay = get('secondary-sub-delay', 0),
+            time_pos = get('time-pos', 0),
+            video_path = path,
+            initial_tab = tab,
+            cmd_file = sync_studio_file,
+        }
+        local cmd_file = sync_studio_file
+        sync_studio_timer = mp.add_periodic_timer(0.15, function()
+            local f = io.open(cmd_file, 'r')
+            if not f then return end
+            local raw = f:read('*a')
+            f:close()
+            local cmd = utils.parse_json(raw)
+            if type(cmd) ~= 'table' or (cmd.seq or 0) <= sync_studio_seq then return end
+            sync_studio_seq = cmd.seq
+            if type(cmd.primary_delay) == 'number' then set('sub-delay', cmd.primary_delay) end
+            if type(cmd.secondary_delay) == 'number' then set('secondary-sub-delay', cmd.secondary_delay) end
+            if type(cmd.seek) == 'number' then seek(cmd.seek) end
+            if cmd.toggle_pause then mp.commandv('cycle', 'pause') end
+            if type(cmd.add_sub) == 'string' and cmd.add_sub ~= '' then
+                local sub_path = cmd.add_sub
+                local role = cmd.role or 'primary'
+                if role == 'secondary' then
+                    mp.commandv('sub-add', sub_path, 'auto')
+                    mp.add_timeout(0.25, function()
+                        local id = find_sub_id_by_path(sub_path)
+                        if id then
+                            set('secondary-sid', id)
+                            secondary_visible = true
+                            update_secondary()
+                        end
+                    end)
+                else
+                    mp.commandv('sub-add', sub_path, 'select')
+                end
+                local fname = sub_path:match('([^/]+)$') or sub_path
+                notice('Loaded subtitle: ' .. fname)
+            end
+            if cmd.close then
+                if sync_studio_timer then sync_studio_timer:kill(); sync_studio_timer = nil end
+                os.remove(cmd_file)
+                sync_studio_file = nil
+            end
+        end)
+        sync_studio_proc = helper('sync-studio', payload, function()
+            sync_studio_proc = nil
+            if sync_studio_timer then sync_studio_timer:kill(); sync_studio_timer = nil end
+            if cmd_file then os.remove(cmd_file) end
+            if sync_studio_file == cmd_file then sync_studio_file = nil end
+        end)
+    end
+
+    if not a and not b then
+        start_server({}, {})
+        return
+    end
     subtitle_line(path, false, function(primary_lines)
         if gen ~= clip_generation then return end
         subtitle_line(path, true, function(secondary_lines)
             if gen ~= clip_generation then return end
-            if (not primary_lines or #primary_lines == 0) and (not secondary_lines or #secondary_lines == 0) then
-                notice('No text subtitles available')
-                return
-            end
-            local token = tostring(math.floor(mp.get_time() * 1000)) .. '-' .. tostring(math.random(10000, 99999))
-            sync_studio_file = '/tmp/mpv-sync-' .. token .. '.json'
-            sync_studio_seq = 0
-            local payload = {
-                primary = primary_lines or {},
-                secondary = secondary_lines or {},
-                primary_name = a and track_label(a) or 'Primary (none)',
-                secondary_name = b and track_label(b) or 'Secondary (none)',
-                primary_delay = get('sub-delay', 0),
-                secondary_delay = get('secondary-sub-delay', 0),
-                time_pos = get('time-pos', 0),
-                cmd_file = sync_studio_file,
-            }
-            local cmd_file = sync_studio_file
-            sync_studio_timer = mp.add_periodic_timer(0.15, function()
-                local f = io.open(cmd_file, 'r')
-                if not f then return end
-                local raw = f:read('*a')
-                f:close()
-                local cmd = utils.parse_json(raw)
-                if type(cmd) ~= 'table' or (cmd.seq or 0) <= sync_studio_seq then return end
-                sync_studio_seq = cmd.seq
-                if type(cmd.primary_delay) == 'number' then set('sub-delay', cmd.primary_delay) end
-                if type(cmd.secondary_delay) == 'number' then set('secondary-sub-delay', cmd.secondary_delay) end
-                if type(cmd.seek) == 'number' then seek(cmd.seek) end
-                if cmd.toggle_pause then mp.commandv('cycle', 'pause') end
-                if cmd.close then
-                    if sync_studio_timer then sync_studio_timer:kill(); sync_studio_timer = nil end
-                    os.remove(cmd_file)
-                    sync_studio_file = nil
-                end
-            end)
-            sync_studio_proc = helper('sync-studio', payload, function()
-                sync_studio_proc = nil
-                if sync_studio_timer then sync_studio_timer:kill(); sync_studio_timer = nil end
-                if cmd_file then os.remove(cmd_file) end
-                if sync_studio_file == cmd_file then sync_studio_file = nil end
-            end)
+            start_server(primary_lines or {}, secondary_lines or {})
         end)
     end)
 end
@@ -1846,6 +1940,11 @@ local actions = {
         in_app_sync.anchor = math.max(0, (in_app_sync.anchor or 0) + (tonumber(arg) or 0))
         render_in_app_sync()
     end,
+    ['sub-generate'] = function() launch_browser_sync_studio('generate') end,
+    ['aspect-menu'] = aspect_menu,
+    ['cycle-aspect'] = cycle_aspect,
+    ['toggle-panscan'] = toggle_panscan,
+    ['set-aspect'] = function(arg) local i = tonumber(arg); if i then apply_aspect_preset(i) end end,
     ['delay-primary'] = function(arg) local v = tonumber(arg); if v then shift_delay('primary', v, false) end end,
     ['delay-primary-reset'] = function() shift_delay('primary', 0, true) end,
     ['delay-secondary'] = function(arg) local v = tonumber(arg); if v then shift_delay('secondary', v, false) end end,

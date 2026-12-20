@@ -472,17 +472,211 @@ def make_card(record):
     return str(output)
 
 
+def _format_srt_time(seconds):
+    ms_total = max(0, int(round(float(seconds or 0) * 1000)))
+    h, rem = divmod(ms_total, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _write_srt(cues, out_path):
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    blocks = []
+    for i, c in enumerate(cues, 1):
+        txt = str(c.get("text") or "").strip()
+        if not txt:
+            continue
+        start = float(c.get("start") or 0)
+        end = float(c.get("end") or (start + 2.0))
+        if end <= start:
+            end = start + 1.5
+        blocks.append(f"{i}\n{_format_srt_time(start)} --> {_format_srt_time(end)}\n{txt}\n")
+    out_path.write_text("\n".join(blocks), encoding="utf-8")
+    return out_path
+
+
+def _parse_srt_text(raw):
+    text = (raw or "").replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    cues = []
+    time_re = re.compile(
+        r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+    )
+
+    def to_sec(h, m, s, ms):
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000.0
+
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = [ln.rstrip() for ln in block.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        tm_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), -1)
+        if tm_idx < 0:
+            continue
+        m = time_re.search(lines[tm_idx])
+        if not m:
+            continue
+        start = to_sec(*m.groups()[:4])
+        end = to_sec(*m.groups()[4:])
+        body = "\n".join(lines[tm_idx + 1:]).strip()
+        body = re.sub(r"<[^>]+>", "", body).strip()
+        if body:
+            cues.append({"start": start, "end": end, "text": body})
+    return cues
+
+
+def _find_whisper_python():
+    import importlib.util
+    if importlib.util.find_spec("faster_whisper") is not None:
+        return sys.executable
+    ver = f"py{sys.version_info.major}{sys.version_info.minor}"
+    candidates = [
+        DATA / f"whisper-venv-{ver}" / "bin" / "python3",
+        DATA / "whisper-venv" / "bin" / "python3",
+        Path.home() / ".local" / "share" / "mpv-learning" / f"whisper-venv-{ver}" / "bin" / "python3",
+        Path.home() / ".local" / "share" / "mpv-learning" / "whisper-venv" / "bin" / "python3",
+    ]
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _is_ai_configured():
+    cfg = _load_ai_config()
+    is_local = cfg["baseUrl"].startswith(("http://localhost", "http://127.0.0.1"))
+    return bool(cfg["baseUrl"] and cfg["model"] and (cfg["apiKey"] or is_local))
+
+
+def _choose_output_path(video_path, lang_suffix):
+    if video_path:
+        vp = Path(video_path)
+        if vp.parent.is_dir():
+            cand = vp.with_name(f"{vp.stem}.{lang_suffix}.srt")
+            try:
+                if os.access(vp.parent, os.W_OK):
+                    return cand
+            except Exception:
+                pass
+    stem = Path(video_path).stem if video_path else "subtitle"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "subtitle"
+    out_dir = DATA / "generated_subs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir / f"{safe}.{lang_suffix}.srt"
+
+
+def _translate_google_single(text, src, dst, timeout=8):
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+    params = urlencode({"client": "gtx", "sl": src, "tl": dst, "dt": "t", "q": text})
+    req = Request(
+        f"https://translate.googleapis.com/translate_a/single?{params}",
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    return "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
+
+
+def _translate_google_batch(texts, src="en", dst="fa", timeout=15):
+    if not texts:
+        return []
+    marker_tpl = "<<<M{i}>>>"
+    joined = "\n".join(f"{marker_tpl.format(i=i)} {t.replace(chr(10), ' ').strip()}" for i, t in enumerate(texts))
+    try:
+        translated = _translate_google_single(joined, src, dst, timeout=timeout)
+        parsed = {}
+        pat = re.compile(r"<<<\s*M\s*(\d+)\s*>>>")
+        matches = list(pat.finditer(translated))
+        for idx, m in enumerate(matches):
+            k = int(m.group(1))
+            s = m.end()
+            e = matches[idx + 1].start() if idx + 1 < len(matches) else len(translated)
+            parsed[k] = translated[s:e].strip()
+        if len(parsed) == len(texts):
+            return [parsed[i] or texts[i] for i in range(len(texts))]
+    except Exception:
+        pass
+    out = []
+    for t in texts:
+        try:
+            out.append(_translate_google_single(t.replace("\n", " "), src, dst, timeout=8) or t)
+        except Exception:
+            out.append(t)
+    return out
+
+
+def _translate_ai_batch(texts, src="en", dst="fa"):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    cfg = _load_ai_config()
+    is_local = cfg["baseUrl"].startswith(("http://localhost", "http://127.0.0.1"))
+    if not cfg["baseUrl"] or not cfg["model"] or (not cfg["apiKey"] and not is_local):
+        raise ValueError("AI is not configured. Open AI settings in mpv first.")
+
+    src_name = "English" if src == "en" else "Persian"
+    dst_name = "Persian (natural, idiomatic spoken Farsi)" if dst == "fa" else "English (natural, concise movie dialogue)"
+    numbered = [{"id": i, "text": t.replace("\n", " ").strip()} for i, t in enumerate(texts)]
+    payload = {
+        "model": cfg["model"],
+        "max_tokens": min(3200, max(600, len(texts) * 90)),
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    f"You are an expert subtitle translator. Translate each {src_name} movie dialogue line "
+                    f"into {dst_name}. Keep the exact same count and ids. Preserve tone and idioms. "
+                    'Reply ONLY with valid JSON (no markdown fences): {"translations": ["...", "..."]}'
+                ),
+            },
+            {"role": "user", "content": json.dumps(numbered, ensure_ascii=False)},
+        ],
+    }
+    if cfg["reasoningEffort"]:
+        payload["reasoning_effort"] = cfg["reasoningEffort"]
+    if cfg["reasoningEffort"] in ("", "none"):
+        payload["temperature"] = 0.25
+
+    headers = {"Content-Type": "application/json", "User-Agent": "MPVLearning/1.0"}
+    if cfg["apiKey"]:
+        headers["Authorization"] = f"Bearer {cfg['apiKey']}"
+    req = Request(
+        f"{cfg['baseUrl']}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=60) as resp:
+            raw = json.load(resp)
+    except HTTPError as err:
+        raise ValueError(f"AI API error {err.code}")
+    content = (raw["choices"][0]["message"]["content"] or "").strip()
+    fenced = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+    data = json.loads(fenced)
+    arr = data.get("translations") if isinstance(data, dict) else data
+    if not isinstance(arr, list) or len(arr) != len(texts):
+        raise ValueError("AI returned an unexpected number of translations.")
+    return [str(x or "").strip() or texts[i] for i, x in enumerate(arr)]
+
+
 def sync_studio(record):
-    """Launch a temporary local side-by-side Subtitle Sync Studio UI talking live to mpv via cmd_file."""
+    """Launch a temporary local Subtitle Sync & Generate Studio UI talking live to mpv via cmd_file."""
     import http.server
     import socketserver
     import threading
     import time
+    import urllib.parse
 
     record = record or {}
     cmd_path = Path(record["cmd_file"])
+    video_path = str(record.get("video_path") or "")
+    initial_tab = str(record.get("initial_tab") or "sync")
     html_bytes = (TOOLS / "sync_studio.html").read_bytes()
-    data_bytes = json.dumps({
+
+    sub_data = {
         "primary": record.get("primary") or [],
         "secondary": record.get("secondary") or [],
         "primary_name": record.get("primary_name") or "Primary",
@@ -490,12 +684,279 @@ def sync_studio(record):
         "primary_delay": float(record.get("primary_delay") or 0),
         "secondary_delay": float(record.get("secondary_delay") or 0),
         "time_pos": float(record.get("time_pos") or 0),
-    }, ensure_ascii=False).encode("utf-8")
+        "video_path": video_path,
+        "video_name": Path(video_path).name if video_path else "",
+        "initial_tab": initial_tab,
+    }
 
     state_lock = threading.Lock()
     seq = [0]
     done = threading.Event()
     last_touch = [time.monotonic()]
+
+    job = {
+        "running": False,
+        "kind": "",
+        "progress": 0,
+        "status": "Idle",
+        "preview": "",
+        "error": "",
+        "outputs": [],
+    }
+    job_ctrl = {"cancel": threading.Event(), "proc": None}
+
+    def push_mpv_cmd(cmd):
+        with state_lock:
+            seq[0] += 1
+            cmd = dict(cmd)
+            cmd["seq"] = seq[0]
+            tmp = cmd_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cmd, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, cmd_path)
+
+    def set_job(**kw):
+        with state_lock:
+            job.update(kw)
+
+    def get_job_snapshot():
+        with state_lock:
+            return {
+                **job,
+                "outputs": [{"name": Path(o["path"]).name, "role": o["role"], "lang": o["lang"]} for o in job["outputs"]],
+                "whisper_available": _find_whisper_python() is not None,
+                "ai_configured": _is_ai_configured(),
+            }
+
+    def run_translation_cues(cues, direction, engine, progress_base=0, progress_span=100, label_prefix=""):
+        src, dst = ("en", "fa") if direction == "en-fa" else ("fa", "en")
+        total = len(cues)
+        if total == 0:
+            raise ValueError("No subtitle lines found to translate.")
+        batch_size = 18 if engine == "ai" else 20
+        out_cues = []
+        done_count = 0
+        while done_count < total:
+            if job_ctrl["cancel"].is_set():
+                return None
+            chunk = []
+            char_sum = 0
+            while done_count + len(chunk) < total and len(chunk) < batch_size:
+                nxt = cues[done_count + len(chunk)]
+                txt = str(nxt.get("text") or "").strip()
+                if chunk and engine == "google" and char_sum + len(txt) > 1500:
+                    break
+                chunk.append(nxt)
+                char_sum += len(txt)
+            texts = [str(c.get("text") or "") for c in chunk]
+            if engine == "ai":
+                tr = _translate_ai_batch(texts, src, dst)
+            else:
+                tr = _translate_google_batch(texts, src, dst)
+            for c, t in zip(chunk, tr):
+                out_cues.append({"start": c.get("start", 0), "end": c.get("end", 0), "text": t})
+            done_count += len(chunk)
+            pct = int(progress_base + progress_span * (done_count / total))
+            set_job(
+                progress=min(99, pct),
+                status=f"{label_prefix}Translating {done_count}/{total} lines ({'AI' if engine == 'ai' else 'Google'})…",
+                preview=tr[-1] if tr else "",
+            )
+            if engine == "google" and done_count < total:
+                time.sleep(0.15)
+        return out_cues
+
+    def start_translate_job(body):
+        with state_lock:
+            if job["running"]:
+                return False, "A job is already running."
+            job_ctrl["cancel"] = threading.Event()
+            job_ctrl["proc"] = None
+            job.update(running=True, kind="translate", progress=2, status="Preparing subtitles…", preview="", error="", outputs=[])
+
+        source = str(body.get("source") or "primary")
+        direction = "fa-en" if body.get("direction") == "fa-en" else "en-fa"
+        engine = "ai" if body.get("engine") == "ai" else "google"
+        srt_text = str(body.get("srtText") or "")
+
+        def worker():
+            try:
+                if source == "upload":
+                    cues = _parse_srt_text(srt_text)
+                elif source == "secondary":
+                    cues = list(sub_data["secondary"])
+                else:
+                    cues = list(sub_data["primary"])
+                if not cues:
+                    raise ValueError("Selected subtitle source has no lines.")
+                if engine == "ai" and not _is_ai_configured():
+                    raise ValueError("AI is not configured. Set Base URL, model, and API key in mpv AI settings.")
+
+                out_cues = run_translation_cues(cues, direction, engine, 5, 90)
+                if out_cues is None:
+                    set_job(running=False, status="Cancelled", progress=0)
+                    return
+
+                lang_suffix = "fa" if direction == "en-fa" else "en"
+                role = "secondary" if direction == "en-fa" else "primary"
+                out_path = _choose_output_path(video_path, lang_suffix)
+                _write_srt(out_cues, out_path)
+                with state_lock:
+                    sub_data[role] = out_cues
+                    sub_data[f"{role}_name"] = out_path.name
+                    job["outputs"] = [{"path": str(out_path), "role": role, "lang": lang_suffix}]
+                push_mpv_cmd({"add_sub": str(out_path), "role": role})
+                set_job(running=False, progress=100, status=f"Done! Loaded {out_path.name} in mpv.")
+            except Exception as err:
+                set_job(running=False, error=str(err), status="Failed")
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True, "Started"
+
+    def start_whisper_job(body):
+        with state_lock:
+            if job["running"]:
+                return False, "A job is already running."
+            wpy = _find_whisper_python()
+            if not wpy:
+                return False, "faster-whisper is not installed."
+            if not video_path or not os.path.isfile(video_path):
+                return False, "No readable local video file."
+            job_ctrl["cancel"] = threading.Event()
+            job_ctrl["proc"] = None
+            job.update(running=True, kind="whisper", progress=2, status="Extracting audio with ffmpeg…", preview="", error="", outputs=[])
+
+        model = "small.en" if body.get("model") == "small.en" else "base.en"
+        also_fa = bool(body.get("alsoTranslateFa", True))
+        tr_engine = "ai" if body.get("translateEngine") == "ai" else "google"
+        wpy = _find_whisper_python()
+
+        def worker():
+            wav_path = None
+            try:
+                if tr_engine == "ai" and also_fa and not _is_ai_configured():
+                    raise ValueError("AI is not configured for Persian translation. Switch to Google Translate or configure AI.")
+                fd, wav_name = tempfile.mkstemp(prefix="mpv-whisper-", suffix=".wav")
+                os.close(fd)
+                wav_path = Path(wav_name)
+
+                # Extract 16kHz mono PCM audio for Whisper
+                proc_ff = subprocess.Popen(
+                    ["ffmpeg", "-y", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                job_ctrl["proc"] = proc_ff
+                while proc_ff.poll() is None:
+                    if job_ctrl["cancel"].is_set():
+                        proc_ff.terminate()
+                        set_job(running=False, status="Cancelled", progress=0)
+                        return
+                    time.sleep(0.25)
+                if proc_ff.returncode != 0 or not wav_path.is_file() or wav_path.stat().st_size < 1000:
+                    raise ValueError("Failed to extract audio from video using ffmpeg.")
+
+                set_job(progress=10, status=f"Loading Whisper model '{model}' (first run downloads model)…")
+
+                script = r"""
+import json, os, sys, wave
+import numpy as np
+from faster_whisper import WhisperModel
+wav_path, model_name = sys.argv[1], sys.argv[2]
+with wave.open(wav_path, "rb") as wf:
+    raw = wf.readframes(wf.getnframes())
+audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+threads = max(2, min(4, os.cpu_count() or 2))
+model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+print(json.dumps({"type": "status", "msg": f"Transcribing on CPU ({threads} threads)…"}), flush=True)
+segments, info = model.transcribe(audio, language="en", vad_filter=True, beam_size=1)
+dur = float(getattr(info, "duration", 0) or (len(audio) / 16000.0) or 1.0)
+for seg in segments:
+    print(json.dumps({
+        "type": "seg",
+        "start": float(seg.start),
+        "end": float(seg.end),
+        "text": seg.text.strip(),
+        "dur": dur,
+    }, ensure_ascii=False), flush=True)
+print(json.dumps({"type": "done"}), flush=True)
+"""
+                proc = subprocess.Popen(
+                    [wpy, "-u", "-c", script, str(wav_path), model],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+                )
+                job_ctrl["proc"] = proc
+                cues = []
+                w_span = 65 if also_fa else 85
+                for line in proc.stdout:
+                    if job_ctrl["cancel"].is_set():
+                        proc.terminate()
+                        set_job(running=False, status="Cancelled", progress=0)
+                        return
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except Exception:
+                        continue
+                    if msg.get("type") == "status":
+                        set_job(status=msg.get("msg", "Transcribing…"), progress=12)
+                    elif msg.get("type") == "seg":
+                        txt = str(msg.get("text") or "").strip()
+                        if txt:
+                            cues.append({"start": msg["start"], "end": msg["end"], "text": txt})
+                            dur = max(1.0, float(msg.get("dur") or 1.0))
+                            frac = min(1.0, float(msg["end"]) / dur)
+                            pct = int(12 + w_span * frac)
+                            set_job(
+                                progress=min(95, pct),
+                                status=f"Transcribing audio… {int(frac * 100)}% ({len(cues)} lines)",
+                                preview=txt,
+                            )
+                err_out = (proc.stderr.read() or "").strip()
+                rc = proc.wait()
+                job_ctrl["proc"] = None
+                if job_ctrl["cancel"].is_set():
+                    set_job(running=False, status="Cancelled", progress=0)
+                    return
+                if rc != 0:
+                    raise ValueError(f"Whisper failed: {err_out[-240:] or rc}")
+                if not cues:
+                    raise ValueError("No English speech detected in audio.")
+
+                en_path = _choose_output_path(video_path, "en")
+                _write_srt(cues, en_path)
+                outputs = [{"path": str(en_path), "role": "primary", "lang": "en"}]
+                with state_lock:
+                    sub_data["primary"] = cues
+                    sub_data["primary_name"] = en_path.name
+                    job["outputs"] = list(outputs)
+                push_mpv_cmd({"add_sub": str(en_path), "role": "primary"})
+
+                if also_fa:
+                    fa_cues = run_translation_cues(cues, "en-fa", tr_engine, 78, 20, label_prefix="EN→FA: ")
+                    if fa_cues is None:
+                        set_job(running=False, status="Cancelled (English saved)", progress=0)
+                        return
+                    fa_path = _choose_output_path(video_path, "fa")
+                    _write_srt(fa_cues, fa_path)
+                    outputs.append({"path": str(fa_path), "role": "secondary", "lang": "fa"})
+                    with state_lock:
+                        sub_data["secondary"] = fa_cues
+                        sub_data["secondary_name"] = fa_path.name
+                        job["outputs"] = list(outputs)
+                    push_mpv_cmd({"add_sub": str(fa_path), "role": "secondary"})
+                    set_job(running=False, progress=100, status=f"Done! Loaded {en_path.name} + {fa_path.name} in mpv.")
+                else:
+                    set_job(running=False, progress=100, status=f"Done! Loaded {en_path.name} in mpv.")
+            except Exception as err:
+                set_job(running=False, error=str(err), status="Failed")
+            finally:
+                job_ctrl["proc"] = None
+                if wav_path is not None:
+                    wav_path.unlink(missing_ok=True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True, "Started"
 
     class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         daemon_threads = True
@@ -518,33 +979,78 @@ def sync_studio(record):
 
         def do_GET(self):
             last_touch[0] = time.monotonic()
-            if self.path in ("/", "/index.html"):
+            parsed = urllib.parse.urlparse(self.path)
+            p = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            if p in ("/", "/index.html"):
                 self._send(200, "text/html; charset=utf-8", html_bytes)
-            elif self.path == "/api/data":
-                self._send(200, "application/json; charset=utf-8", data_bytes)
+            elif p == "/api/data":
+                with state_lock:
+                    payload = {
+                        **sub_data,
+                        "whisper_available": _find_whisper_python() is not None,
+                        "ai_configured": _is_ai_configured(),
+                    }
+                self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            elif p == "/api/subgen/status":
+                self._send(200, "application/json; charset=utf-8", json.dumps(get_job_snapshot(), ensure_ascii=False).encode("utf-8"))
+            elif p == "/api/subgen/download":
+                try:
+                    idx = int(qs.get("idx", ["0"])[0])
+                except ValueError:
+                    idx = 0
+                with state_lock:
+                    outs = list(job["outputs"])
+                if 0 <= idx < len(outs):
+                    fpath = Path(outs[idx]["path"])
+                    if fpath.is_file():
+                        data = fpath.read_bytes()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/x-subrip; charset=utf-8")
+                        self.send_header("Content-Disposition", f'attachment; filename="{fpath.name}"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        try:
+                            self.wfile.write(data)
+                        except BrokenPipeError:
+                            pass
+                        return
+                self.send_error(404)
             else:
                 self.send_error(404)
 
         def do_POST(self):
             last_touch[0] = time.monotonic()
-            if self.path != "/api/cmd":
-                self.send_error(404)
-                return
             length = int(self.headers.get("Content-Length", "0") or 0)
-            raw = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+            max_len = 2 * 1024 * 1024 if self.path == "/api/subgen/translate" else 65536
+            raw = self.rfile.read(min(length, max_len)) if length > 0 else b"{}"
             try:
-                cmd = json.loads(raw.decode("utf-8"))
+                body = json.loads(raw.decode("utf-8"))
             except Exception:
-                cmd = {}
-            with state_lock:
-                seq[0] += 1
-                cmd["seq"] = seq[0]
-                tmp = cmd_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(cmd, ensure_ascii=False), encoding="utf-8")
-                os.replace(tmp, cmd_path)
-            self._send(200, "application/json; charset=utf-8", b'{"ok":true}')
-            if cmd.get("close"):
-                done.set()
+                body = {}
+
+            if self.path == "/api/cmd":
+                push_mpv_cmd(body)
+                self._send(200, "application/json; charset=utf-8", b'{"ok":true}')
+                if body.get("close"):
+                    done.set()
+            elif self.path == "/api/subgen/translate":
+                ok, msg = start_translate_job(body)
+                self._send(200, "application/json; charset=utf-8", json.dumps({"ok": ok, "message": msg}).encode("utf-8"))
+            elif self.path == "/api/subgen/whisper":
+                ok, msg = start_whisper_job(body)
+                self._send(200, "application/json; charset=utf-8", json.dumps({"ok": ok, "message": msg}).encode("utf-8"))
+            elif self.path == "/api/subgen/cancel":
+                job_ctrl["cancel"].set()
+                proc = job_ctrl.get("proc")
+                if proc and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                self._send(200, "application/json; charset=utf-8", b'{"ok":true}')
+            else:
+                self.send_error(404)
 
     server = ThreadedServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
@@ -559,11 +1065,18 @@ def sync_studio(record):
 
     try:
         while not done.is_set():
-            if time.monotonic() - last_touch[0] > 1800:
+            if time.monotonic() - last_touch[0] > 3600:
                 break
             done.wait(0.25)
         time.sleep(0.2)
     finally:
+        job_ctrl["cancel"].set()
+        proc = job_ctrl.get("proc")
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         server.shutdown()
         server.server_close()
     return "Closed"
